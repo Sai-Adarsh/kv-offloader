@@ -220,6 +220,8 @@ void unreadable_spill(const std::filesystem::path& path) {
     struct stat backing{};
     require(fstat(fd, &backing) == 0 && S_ISREG(backing.st_mode) && backing.st_nlink == 0
             && backing.st_size == bytes, "descriptor is not the anonymous spill file");
+    const auto flags = fcntl(fd, F_GETFD);
+    require(flags >= 0 && (flags & FD_CLOEXEC) != 0, "spill descriptor would survive exec");
 
     require(ftruncate(fd, bytes / 2) == 0, "truncate a written page");
     rejects<std::runtime_error>([&] { disk.read(slot, target); }, "short read");
