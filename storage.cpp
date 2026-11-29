@@ -207,10 +207,17 @@ DiskStorage::DiskStorage(const std::filesystem::path& directory, std::size_t pag
     checksums_.resize(slots);
     free_slots_.reserve(slots);
     auto pattern = (directory / "kv-offloader-XXXXXX").string();
+#ifdef __linux__
+    fd_ = mkostemp(pattern.data(), O_CLOEXEC);
+#else
     fd_ = mkstemp(pattern.data());
+#endif
     check_io(fd_, "create spill file");
     try {
         check_io(unlink(pattern.c_str()), "unlink spill file");
+#ifndef __linux__
+        check_io(fcntl(fd_, F_SETFD, FD_CLOEXEC), "mark spill file close-on-exec");
+#endif
         if (direct) {
             if (page_bytes_ % 4096 != 0) {
                 throw std::invalid_argument("direct spill I/O requires page sizes divisible by 4096");
