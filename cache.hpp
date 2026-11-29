@@ -67,7 +67,11 @@ private:
 
     template<class Result>
     std::future<Result> submit(auto job) {
-        std::packaged_task<Result()> task(std::move(job));
+        std::packaged_task<Result()> task([pending = std::move(job)]() mutable {
+            // Release captured leases and payloads before the future becomes ready.
+            auto action = std::move(pending);
+            return action();
+        });
         auto result = task.get_future();
         {
             const std::lock_guard guard(jobs_mutex_);

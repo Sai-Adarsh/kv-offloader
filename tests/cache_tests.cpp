@@ -293,6 +293,17 @@ void corrupted_spill_promotion(const std::filesystem::path& path) {
     require(cache.stats().disk_integrity_failures == 1, "slot kept the old checksum when reused");
 }
 
+void completed_checksum_releases_lease(const std::filesystem::path& path) {
+    KvCache cache(1, 1, bytes, path, false, false, 2);
+    cache.insert(1, page(1)).get();
+    auto checksum = cache.checksum(cache.try_get(1));
+    checksum.wait();
+
+    cache.insert(2, page(2)).get();
+    contents(cache.try_get(2), 2);
+    require(checksum.get() == page_checksum(page(1)), "wrong checksum after evicting page");
+}
+
 void lifecycle(const std::filesystem::path& path) {
     rejects<std::invalid_argument>([&] { KvCache bad(0, 1, bytes, path, false, false); }, "positive");
     rejects<std::invalid_argument>([&] {
@@ -360,6 +371,7 @@ int main() try {
     unreadable_spill(temp.path);
     failed_spill_promotion(temp.path);
     corrupted_spill_promotion(temp.path);
+    completed_checksum_releases_lease(temp.path);
     lifecycle(temp.path);
     return 0;
 } catch (const std::exception& error) {
