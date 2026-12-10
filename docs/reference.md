@@ -2,7 +2,7 @@
 
 Run the commands from the repository root.
 
-This C++ cache spills fixed-size KV blocks from a hot pool to bounded host RAM and then to a temporary file. A FIFO worker handles transfers and reclamation.
+The cache spills KV blocks of a fixed size from a hot pool to bounded host RAM, then to an anonymous temporary file. A worker handles transfers and reclamation in submission order.
 
 ## Run the CPU demo
 
@@ -13,16 +13,16 @@ cmake --build build -j
 ./build/kv_offloader /tmp --disk-slots 4 --churn 256
 ```
 
-The short demo restores and verifies one spilled block. The churn run fills two hot slots, two host slots, and three disk slots with 64-KiB pages. It checks disk pressure, lease validity after retirement, and retirement queued behind a restore. It then runs 256 cycles of restore, checksum, retire, and insert.
+The short demo restores and verifies one spilled block. The churn run fills two hot slots, two host slots, and three disk slots with pages of 64 KiB. It checks disk pressure, lease validity after retirement, and retirement queued behind a restore. It then runs 256 cycles of restore, checksum, retire, and insert.
 
 ### Recorded CPU churn
 
-The buffered run on an Apple M3 Pro kept seven live blocks, reused 256 spill slots, and reached the 262,144-byte file budget. It reported zero integrity failures. The 256-cycle loop took 98.7 ms, including fixture generation, checksums, and cache operations.
+The buffered run on an Apple M3 Pro kept seven live blocks, reused 256 spill slots, and reached the file budget of 262,144 bytes. It reported zero integrity failures. The loop took 98.7 ms for 256 cycles, including fixture generation, checksums, and cache operations.
 
 ## Page lifetime
 
-- `try_get` only looks up resident blocks. `prefetch` returns a future for the transfer. A page lease pins the slot until its last holder releases it. Hold the lease until device work using the page completes.
-- `retire(id)` takes effect in worker submission order. Earlier prefetches may complete first. Once retirement completes, lookups for the ID miss. Existing hot leases still read the same bytes, and outstanding leases can prevent eviction even after retirement.
+- `try_get` looks up blocks in the hot pool. `prefetch` returns a future for the transfer. A lease pins the page until its last holder releases it. Hold the lease until device work using the page completes.
+- `retire(id)` takes effect in worker submission order. Earlier prefetches may complete first. Once retirement completes, lookups for the ID miss. Existing hot leases continue to read the same bytes and keep the physical slot pinned after retirement.
 - Use a distinct ID for each block generation if an older operation may still be in flight.
 
 ### Capacity and promotion
@@ -31,11 +31,11 @@ The spill file reuses released slots and is bounded by `disk_slots × page_bytes
 
 The worker copies the hot victim to host memory before using the disk scratch slot. It keeps the original disk page until it can publish the replacement. A failed copy or slot allocation leaves the old page available and the scratch slot reusable.
 
-When the normal spill budget is full, an insert that needs another spill returns pressure. File usage tracks the highest successfully written offset, so reclaiming a slot can leave file size unchanged.
+When the normal spill budget is full, an insert that needs another spill fails with `spill file slot budget exhausted`. File usage tracks the highest successfully written offset, so reclaiming a slot can leave file size unchanged.
 
 ### Spill integrity
 
-The worker records an in-memory FNV-1a checksum after a full disk write. Prefetch verifies it before eviction or publication. A short read or checksum mismatch fails the future and increments `disk_integrity_failures`. Read system-call errors propagate to the caller. Retire a corrupt block and insert rebuilt KV bytes to recover. The checksum detects accidental corruption and adds one pass per page on write and on read.
+The worker records an FNV-1a checksum in memory after a full disk write. Prefetch verifies it before eviction or publication. A short read or checksum mismatch fails the future and increments `disk_integrity_failures`. Errors from read system calls reach the caller. Retire a corrupt block and insert rebuilt KV bytes to recover. The checksum detects accidental corruption and adds one pass per page on write and on read.
 
 ## Run with CUDA VRAM and NVMe
 
@@ -47,19 +47,19 @@ cmake --build build-cuda -j
 
 CUDA allocates the hot pool and uses one pinned staging buffer on a dedicated stream. The worker synchronizes each copy before reusing the buffer. With `--direct`, Linux requests `O_DIRECT` and macOS requests `F_NOCACHE`. Use a filesystem that supports the selected mode.
 
-The CUDA/NVMe command has no recorded run. The demo polls resident blocks through cache lookups. Model dispatch and decode latency are outside those measurements. Serving requires a scheduler that issues prefetches early and switches to ready sequences while cold pages load.
+CUDA/NVMe timing remains unmeasured. The demo polls hot blocks with `try_get`. The recorded CPU run measures cache operations. Model dispatch and decode latency are outside its scope. Serving requires a scheduler that issues prefetches early and switches to ready sequences while cold pages load.
 
 [CUDA runtime memory transfers](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda-runtime-api/group__CUDART__MEMORY.html)
 
 ## Tests and coverage
 
-The tests cover temporary-file spills, bounded slot reuse, queued retirement, old lease lifetime, and foreign-lease rejection. Fault tests truncate a page, force a read error, and flip one byte of a full page. They verify that a rejected promotion leaves the old hot page and disk scratch slot available, and that retirement allows a corrupt slot to hold valid data again.
+The tests cover spills to temporary files, bounded slot reuse, queued retirement, lease lifetime, and rejection of leases from another cache. The checksum worker releases its lease before marking the future ready. Fault tests truncate a page, force a read error, and flip one byte of a full page. They verify that a rejected promotion leaves the old hot page and disk scratch slot available, and that retirement allows a corrupt slot to hold valid data again.
 
-Hot and spill transfers require a host buffer of exactly one configured page. The size check runs before copying bytes, changing slot state, or updating corruption counters. Hot storage rejects duplicate releases, inactive slots, out-of-range indices, and overflowing allocation sizes. Keep a slot claimed while accessing its bytes.
+Hot and spill transfers require a host buffer of exactly one configured page. The size check runs before copying bytes, changing slot state, or updating corruption counters. Hot storage rejects duplicate releases, inactive slots, indices outside the slot range, and overflowing allocation sizes. Keep a slot claimed while accessing its bytes.
 
 ### Coverage command
 
-Direct I/O tests are opt-in. This command enables them.
+Enable direct I/O tests with `-DKV_TEST_DIRECT_IO=ON`.
 
 ```sh
 cmake -S . -B build/coverage -DCMAKE_BUILD_TYPE=Debug \
