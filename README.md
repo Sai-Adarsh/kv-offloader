@@ -2,7 +2,7 @@
 
 ## What it is
 
-A C++ cache spills fixed-size KV blocks to host RAM and disk. Prefetch restores a block to the hot pool.
+A C++ cache spills KV blocks of a fixed size to host RAM and disk. Prefetch restores a block to the hot pool.
 
 ## How to run
 
